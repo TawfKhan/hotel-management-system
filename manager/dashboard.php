@@ -9,90 +9,72 @@ if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'manager' || $_SESSION
 
 $manager_id = $_SESSION['user_id'];
 
-// Fetch manager's hotels - REMOVED 'location' column since it doesn't exist
-$stmt = $pdo->prepare("SELECT id, name, status FROM hotels WHERE manager_id = ? ORDER BY id DESC");
-$stmt->execute([$manager_id]);
-$hotels = $stmt->fetchAll();
+// Get the requested page from URL
+$page = isset($_GET['page']) ? $_GET['page'] : 'dashboard';
 
-// Count pending bookings
-$pending_stmt = $pdo->prepare("
-    SELECT COUNT(*) 
-    FROM bookings b 
-    JOIN rooms r ON b.room_id = r.id 
-    JOIN hotels h ON r.hotel_id = h.id 
-    WHERE h.manager_id = ? AND b.status = 'pending'
-");
-$pending_stmt->execute([$manager_id]);
-$pending_count = $pending_stmt->fetchColumn();
-
-// Count total rooms
-$rooms_stmt = $pdo->prepare("
-    SELECT COUNT(*) 
-    FROM rooms r 
-    JOIN hotels h ON r.hotel_id = h.id 
-    WHERE h.manager_id = ?
-");
-$rooms_stmt->execute([$manager_id]);
-$total_rooms = $rooms_stmt->fetchColumn();
-
-// Count unread messages
-$unread_stmt = $pdo->prepare("
-    SELECT COUNT(*) 
-    FROM messages 
-    WHERE receiver_id = ? AND sender_id != ? AND seen = 0
-");
-$unread_stmt->execute([$manager_id, $manager_id]);
-$unread_count = $unread_stmt->fetchColumn();
-
-// Get revenue statistics (last 30 days) - WITH ERROR HANDLING
-try {
-    $revenue_stmt = $pdo->prepare("
-        SELECT COALESCE(SUM(total_price), 0) as revenue
-        FROM bookings b
-        JOIN rooms r ON b.room_id = r.id
-        JOIN hotels h ON r.hotel_id = h.id
-        WHERE h.manager_id = ? AND b.status = 'confirmed' 
-        AND b.created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
-    ");
-    $revenue_stmt->execute([$manager_id]);
-    $revenue = $revenue_stmt->fetchColumn();
-} catch (PDOException $e) {
-    // If there's an error (like column doesn't exist), set revenue to 0
-    $revenue = 0;
+// Function to check if file exists and is accessible
+function isValidPage($page) {
+    $allowed_pages = [
+        'dashboard', 'list_hotel', 'view_hotels', 'create_room', 
+        'view_rooms', 'approve_booking', 'messages', 'view_stats',
+        'calendar'
+    ];
+    
+    // Check if it's a valid page
+    if (!in_array($page, $allowed_pages)) {
+        return false;
+    }
+    
+    // Check if the file exists
+    $page_file = $page . '.php';
+    return file_exists($page_file);
 }
 
-// Get occupancy rate - WITH ERROR HANDLING
-try {
-    $occupancy_stmt = $pdo->prepare("
-        SELECT 
-            COUNT(DISTINCT r.id) as total_rooms,
-            COALESCE(COUNT(DISTINCT b.id), 0) as booked_rooms
-        FROM hotels h
-        LEFT JOIN rooms r ON h.id = r.hotel_id
-        LEFT JOIN bookings b ON r.id = b.room_id 
-            AND b.check_in <= CURDATE() 
-            AND b.check_out >= CURDATE()
-            AND b.status IN ('confirmed', 'checked_in')
-        WHERE h.manager_id = ?
-        GROUP BY h.id
+// Load the appropriate page content
+if ($page === 'dashboard') {
+    // Dashboard statistics (keep your existing dashboard logic here)
+    $stmt = $pdo->prepare("SELECT id, name, status FROM hotels WHERE manager_id = ? ORDER BY id DESC");
+    $stmt->execute([$manager_id]);
+    $hotels = $stmt->fetchAll();
+
+    $pending_stmt = $pdo->prepare("
+        SELECT COUNT(*) 
+        FROM bookings b 
+        JOIN rooms r ON b.room_id = r.id 
+        JOIN hotels h ON r.hotel_id = h.id 
+        WHERE h.manager_id = ? AND b.status = 'pending'
     ");
-    $occupancy_stmt->execute([$manager_id]);
-    $occupancy_data = $occupancy_stmt->fetch();
+    $pending_stmt->execute([$manager_id]);
+    $pending_count = $pending_stmt->fetchColumn();
+
+    $rooms_stmt = $pdo->prepare("
+        SELECT COUNT(*) 
+        FROM rooms r 
+        JOIN hotels h ON r.hotel_id = h.id 
+        WHERE h.manager_id = ?
+    ");
+    $rooms_stmt->execute([$manager_id]);
+    $total_rooms = $rooms_stmt->fetchColumn();
+
+    $unread_stmt = $pdo->prepare("
+        SELECT COUNT(*) 
+        FROM messages 
+        WHERE receiver_id = ? AND sender_id != ? AND seen = 0
+    ");
+    $unread_stmt->execute([$manager_id, $manager_id]);
+    $unread_count = $unread_stmt->fetchColumn();
     
-    if ($occupancy_data && $occupancy_data['total_rooms'] > 0) {
-        $occupancy_rate = round(($occupancy_data['booked_rooms'] * 100.0 / $occupancy_data['total_rooms']), 1);
-        $total_hotel_rooms = $occupancy_data['total_rooms'];
-        $booked_rooms = $occupancy_data['booked_rooms'];
+    // Load dashboard content
+    $page_content = 'dashboard_content.php';
+} else {
+    // For other pages, load their content
+    if (isValidPage($page)) {
+        $page_content = $page . '.php';
     } else {
-        $occupancy_rate = 0;
-        $total_hotel_rooms = 0;
-        $booked_rooms = 0;
+        // If page doesn't exist, show 404
+        $page_content = '404.php';
+        $page = 'dashboard';
     }
-} catch (PDOException $e) {
-    // If there's an error, set default values
-    $occupancy_rate = 0;
-    $total_hotel_rooms = 0;
-    $booked_rooms = 0;
 }
 ?>
 <!DOCTYPE html>
@@ -142,7 +124,7 @@ try {
             min-height: 100vh;
         }
 
-        /* Sidebar */
+        /* Sidebar - Fixed */
         .sidebar {
             width: var(--sidebar-width);
             background: linear-gradient(180deg, var(--dark) 0%, #0f172a 100%);
@@ -153,6 +135,8 @@ try {
             position: fixed;
             height: 100vh;
             z-index: 100;
+            left: 0;
+            top: 0;
         }
 
         .logo {
@@ -239,6 +223,7 @@ try {
             border-radius: 12px;
             transition: var(--transition);
             font-weight: 500;
+            cursor: pointer;
         }
 
         .nav-link i {
@@ -291,14 +276,16 @@ try {
             color: #fca5a5;
         }
 
-        /* Main Content */
+        /* Main Content Area */
         .main-content {
             flex: 1;
             margin-left: var(--sidebar-width);
             padding: 30px;
             background: #0f172a;
+            min-height: 100vh;
         }
 
+        /* Header - Fixed */
         .header {
             display: flex;
             justify-content: space-between;
@@ -308,6 +295,9 @@ try {
             padding: 25px 30px;
             border-radius: var(--border-radius);
             box-shadow: var(--card-shadow);
+            position: sticky;
+            top: 0;
+            z-index: 50;
         }
 
         .header h1 {
@@ -353,6 +343,7 @@ try {
             align-items: center;
             gap: 10px;
             transition: var(--transition);
+            cursor: pointer;
         }
 
         .quick-action-btn:hover {
@@ -360,297 +351,35 @@ try {
             box-shadow: 0 10px 25px rgba(102, 126, 234, 0.4);
         }
 
-        /* Stats Overview */
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-            gap: 25px;
-            margin-bottom: 40px;
-        }
-
-        .stat-card {
-            background: linear-gradient(135deg, var(--dark) 0%, var(--dark-light) 100%);
-            border-radius: var(--border-radius);
-            padding: 25px;
-            box-shadow: var(--card-shadow);
-            transition: var(--transition);
-            border: 1px solid var(--border);
-            position: relative;
-            overflow: hidden;
-        }
-
-        .stat-card::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 4px;
-            background: linear-gradient(90deg, var(--primary), var(--secondary));
-        }
-
-        .stat-card:hover {
-            transform: translateY(-8px);
-            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.3);
-        }
-
-        .stat-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            margin-bottom: 15px;
-        }
-
-        .stat-icon {
-            width: 50px;
-            height: 50px;
-            border-radius: 12px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 1.5rem;
-            color: white;
-        }
-
-        .stat-icon.hotels {
-            background: linear-gradient(135deg, var(--primary), #4f46e5);
-        }
-
-        .stat-icon.rooms {
-            background: linear-gradient(135deg, #8b5cf6, #7c3aed);
-        }
-
-        .stat-icon.bookings {
-            background: linear-gradient(135deg, var(--warning), #d97706);
-        }
-
-        .stat-icon.messages {
-            background: linear-gradient(135deg, var(--info), #1d4ed8);
-        }
-
-        .stat-icon.revenue {
-            background: linear-gradient(135deg, var(--success), #059669);
-        }
-
-        .stat-icon.occupancy {
-            background: linear-gradient(135deg, #ec4899, #db2777);
-        }
-
-        .trend-badge {
-            font-size: 0.85rem;
-            padding: 4px 12px;
-            border-radius: 20px;
-            font-weight: 600;
-        }
-
-        .trend-badge.positive {
-            background: rgba(16, 185, 129, 0.2);
-            color: var(--success);
-        }
-
-        .trend-badge.negative {
-            background: rgba(239, 68, 68, 0.2);
-            color: var(--danger);
-        }
-
-        .stat-number {
-            font-size: 2.5rem;
-            font-weight: 700;
-            margin: 10px 0 5px;
-        }
-
-        .stat-label {
-            color: var(--gray);
-            font-size: 0.95rem;
-            font-weight: 500;
-        }
-
-        .stat-subtext {
-            font-size: 0.85rem;
-            color: var(--gray);
-            margin-top: 10px;
-        }
-
-        /* Dashboard Grid */
-        .dashboard-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
-            gap: 25px;
-            margin-bottom: 40px;
-        }
-
-        .card {
-            background: linear-gradient(135deg, var(--dark) 0%, var(--dark-light) 100%);
+        /* Content Container */
+        .content-container {
+            background: var(--dark);
             border-radius: var(--border-radius);
             padding: 30px;
             box-shadow: var(--card-shadow);
             border: 1px solid var(--border);
-            transition: var(--transition);
+            min-height: 60vh;
         }
 
-        .card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.3);
-        }
-
-        .card-header {
-            display: flex;
-            align-items: center;
-            margin-bottom: 25px;
-            padding-bottom: 15px;
-            border-bottom: 1px solid var(--border);
-        }
-
-        .card-header h2 {
-            font-size: 1.4rem;
-            font-weight: 600;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .card-header i {
-            color: var(--primary);
-            font-size: 1.2rem;
-        }
-
-        .card-body {
-            padding: 0;
-        }
-
-        .action-list {
-            list-style: none;
-        }
-
-        .action-list li {
-            margin-bottom: 15px;
-        }
-
-        .action-list a {
-            display: flex;
-            align-items: center;
-            padding: 18px 20px;
-            background: rgba(255, 255, 255, 0.05);
-            border-radius: 12px;
-            color: var(--light);
-            text-decoration: none;
-            transition: var(--transition);
-            font-weight: 500;
-        }
-
-        .action-list a:hover {
-            background: rgba(255, 255, 255, 0.1);
-            transform: translateX(8px);
-        }
-
-        .action-list i {
-            margin-right: 15px;
-            font-size: 1.2rem;
-            width: 24px;
+        /* Loading Spinner */
+        .loading-spinner {
+            display: none;
             text-align: center;
+            padding: 50px;
         }
 
-        .action-badge {
-            background: var(--danger);
-            color: white;
-            font-size: 0.8rem;
-            padding: 4px 12px;
-            border-radius: 20px;
-            margin-left: auto;
-            font-weight: 600;
-        }
-
-        .action-badge.message {
-            background: var(--info);
-        }
-
-        /* Hotel Calendar List */
-        .hotel-list {
-            max-height: 300px;
-            overflow-y: auto;
-            padding-right: 10px;
-        }
-
-        .hotel-list::-webkit-scrollbar {
-            width: 6px;
-        }
-
-        .hotel-list::-webkit-scrollbar-thumb {
-            background: var(--border);
-            border-radius: 10px;
-        }
-
-        .hotel-item {
-            display: flex;
-            align-items: center;
-            padding: 18px;
-            background: rgba(255, 255, 255, 0.05);
-            border-radius: 12px;
-            margin-bottom: 12px;
-            transition: var(--transition);
-            text-decoration: none;
-            color: var(--light);
-        }
-
-        .hotel-item:hover {
-            background: rgba(255, 255, 255, 0.1);
-            transform: translateX(8px);
-        }
-
-        .hotel-icon {
+        .spinner {
             width: 50px;
             height: 50px;
-            border-radius: 12px;
-            background: linear-gradient(135deg, var(--primary), var(--secondary));
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 1.2rem;
-            margin-right: 15px;
+            border: 5px solid var(--border);
+            border-top-color: var(--primary);
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 20px;
         }
 
-        .hotel-details {
-            flex: 1;
-        }
-
-        .hotel-name {
-            font-weight: 600;
-            margin-bottom: 5px;
-        }
-
-        .hotel-location {
-            font-size: 0.85rem;
-            color: var(--gray);
-        }
-
-        .hotel-status {
-            font-size: 0.8rem;
-            padding: 4px 12px;
-            border-radius: 20px;
-            font-weight: 600;
-        }
-
-        .status-approved {
-            background: rgba(16, 185, 129, 0.2);
-            color: var(--success);
-        }
-
-        .status-pending {
-            background: rgba(245, 158, 11, 0.2);
-            color: var(--warning);
-        }
-
-        /* Empty State */
-        .empty-state {
-            text-align: center;
-            padding: 40px 20px;
-            color: var(--gray);
-        }
-
-        .empty-state i {
-            font-size: 3rem;
-            margin-bottom: 20px;
-            opacity: 0.5;
+        @keyframes spin {
+            to { transform: rotate(360deg); }
         }
 
         /* Responsive */
@@ -680,61 +409,85 @@ try {
             .main-content {
                 margin-left: 80px;
             }
+            
+            .header h1 {
+                font-size: 1.5rem;
+            }
         }
 
         @media (max-width: 768px) {
-            .dashboard-container {
-                flex-direction: column;
-            }
-            
             .sidebar {
                 width: 100%;
                 height: auto;
-                position: relative;
-                padding: 20px;
+                position: fixed;
+                bottom: 0;
+                top: auto;
+                padding: 10px;
+                height: 70px;
+            }
+            
+            .logo, .user-info, .logout-btn {
+                display: none;
             }
             
             .nav-menu {
                 display: flex;
-                overflow-x: auto;
-                padding: 10px;
+                justify-content: space-around;
+                padding: 0;
             }
             
             .nav-item {
-                margin-bottom: 0;
-                margin-right: 10px;
-                flex-shrink: 0;
+                margin: 0;
+                flex: 1;
+            }
+            
+            .nav-link {
+                flex-direction: column;
+                padding: 10px;
+                font-size: 0.8rem;
+            }
+            
+            .nav-link i {
+                margin-right: 0;
+                margin-bottom: 5px;
+                font-size: 1.2rem;
             }
             
             .nav-link span {
-                display: inline;
+                display: block;
+                font-size: 0.7rem;
             }
             
             .main-content {
                 margin-left: 0;
+                margin-bottom: 70px;
                 padding: 20px;
             }
             
             .header {
                 flex-direction: column;
                 align-items: flex-start;
-                gap: 20px;
+                gap: 15px;
+                margin-bottom: 20px;
+                padding: 20px;
             }
             
             .header-actions {
                 width: 100%;
-                justify-content: space-between;
+                flex-direction: column;
+                gap: 10px;
             }
             
-            .dashboard-grid {
-                grid-template-columns: 1fr;
+            .date-time, .quick-action-btn {
+                width: 100%;
+                justify-content: center;
             }
         }
     </style>
 </head>
 <body>
     <div class="dashboard-container">
-        <!-- Sidebar -->
+        <!-- Fixed Sidebar -->
         <aside class="sidebar">
             <div class="logo">
                 <h2>HotelMS</h2>
@@ -753,49 +506,49 @@ try {
             
             <nav class="nav-menu">
                 <div class="nav-item">
-                    <a href="#" class="nav-link active">
+                    <a href="?page=dashboard" class="nav-link <?php echo $page === 'dashboard' ? 'active' : ''; ?>" data-page="dashboard">
                         <i class="fas fa-tachometer-alt"></i>
                         <span>Dashboard</span>
                     </a>
                 </div>
                 <div class="nav-item">
-                    <a href="list_hotel.php" class="nav-link">
+                    <a href="?page=list_hotel" class="nav-link <?php echo $page === 'list_hotel' ? 'active' : ''; ?>" data-page="list_hotel">
                         <i class="fas fa-plus-circle"></i>
                         <span>Add Hotel</span>
                     </a>
                 </div>
                 <div class="nav-item">
-                    <a href="view_hotels.php" class="nav-link">
+                    <a href="?page=view_hotels" class="nav-link <?php echo $page === 'view_hotels' ? 'active' : ''; ?>" data-page="view_hotels">
                         <i class="fas fa-hotel"></i>
                         <span>My Hotels</span>
                     </a>
                 </div>
                 <div class="nav-item">
-                    <a href="create_room.php" class="nav-link">
+                    <a href="?page=create_room" class="nav-link <?php echo $page === 'create_room' ? 'active' : ''; ?>" data-page="create_room">
                         <i class="fas fa-bed"></i>
                         <span>Add Rooms</span>
                     </a>
                 </div>
                 <div class="nav-item">
-                    <a href="approve_booking.php" class="nav-link">
+                    <a href="?page=approve_booking" class="nav-link <?php echo $page === 'approve_booking' ? 'active' : ''; ?>" data-page="approve_booking">
                         <i class="fas fa-calendar-check"></i>
                         <span>Bookings</span>
-                        <?php if ($pending_count > 0): ?>
+                        <?php if (isset($pending_count) && $pending_count > 0): ?>
                             <span class="notification-badge"><?php echo $pending_count; ?></span>
                         <?php endif; ?>
                     </a>
                 </div>
                 <div class="nav-item">
-                    <a href="messages.php" class="nav-link">
+                    <a href="?page=messages" class="nav-link <?php echo $page === 'messages' ? 'active' : ''; ?>" data-page="messages">
                         <i class="fas fa-envelope"></i>
                         <span>Messages</span>
-                        <?php if ($unread_count > 0): ?>
+                        <?php if (isset($unread_count) && $unread_count > 0): ?>
                             <span class="notification-badge"><?php echo $unread_count; ?></span>
                         <?php endif; ?>
                     </a>
                 </div>
                 <div class="nav-item">
-                    <a href="view_stats.php" class="nav-link">
+                    <a href="?page=view_stats" class="nav-link <?php echo $page === 'view_stats' ? 'active' : ''; ?>" data-page="view_stats">
                         <i class="fas fa-chart-bar"></i>
                         <span>Analytics</span>
                     </a>
@@ -808,237 +561,233 @@ try {
             </a>
         </aside>
 
-        <!-- Main Content -->
+        <!-- Main Content Area -->
         <main class="main-content">
+            <!-- Fixed Header -->
             <div class="header">
                 <div>
-                    <h1>Manager Dashboard</h1>
-                    <p class="welcome-text">Welcome back, <strong><?php echo htmlspecialchars($_SESSION['name'] ?? 'Manager'); ?></strong> 👋 Manage your hotels efficiently</p>
+                    <h1 id="page-title">
+                        <?php 
+                        $page_titles = [
+                            'dashboard' => 'Manager Dashboard',
+                            'list_hotel' => 'Add New Hotel',
+                            'view_hotels' => 'My Hotels',
+                            'create_room' => 'Add Rooms',
+                            'view_rooms' => 'Room Management',
+                            'approve_booking' => 'Booking Approvals',
+                            'messages' => 'Messages',
+                            'view_stats' => 'Analytics & Reports',
+                            'calendar' => 'Availability Calendar'
+                        ];
+                        echo $page_titles[$page] ?? 'Manager Dashboard';
+                        ?>
+                    </h1>
+                    <p class="welcome-text" id="welcome-text">
+                        <?php if ($page === 'dashboard'): ?>
+                            Welcome back, <strong><?php echo htmlspecialchars($_SESSION['name'] ?? 'Manager'); ?></strong> 👋 Manage your hotels efficiently
+                        <?php else: ?>
+                            <?php echo $page_titles[$page] ?? 'Manager Dashboard'; ?>
+                        <?php endif; ?>
+                    </p>
                 </div>
                 <div class="header-actions">
                     <div class="date-time">
                         <i class="far fa-clock"></i>
                         <span id="currentDateTime"></span>
                     </div>
-                    <a href="list_hotel.php" class="quick-action-btn">
-                        <i class="fas fa-plus"></i> Add Hotel
-                    </a>
+                    <?php if ($page === 'dashboard'): ?>
+                        <a href="?page=list_hotel" class="quick-action-btn">
+                            <i class="fas fa-plus"></i> Add Hotel
+                        </a>
+                    <?php elseif ($page === 'view_hotels'): ?>
+                        <a href="?page=list_hotel" class="quick-action-btn">
+                            <i class="fas fa-plus"></i> Add New Hotel
+                        </a>
+                    <?php elseif ($page === 'view_rooms'): ?>
+                        <a href="?page=create_room" class="quick-action-btn">
+                            <i class="fas fa-plus"></i> Add Rooms
+                        </a>
+                    <?php endif; ?>
                 </div>
             </div>
 
-            <!-- Statistics Overview -->
-            <div class="stats-grid">
-                <div class="stat-card">
-                    <div class="stat-header">
-                        <div class="stat-icon hotels">
-                            <i class="fas fa-hotel"></i>
-                        </div>
-                        <div class="trend-badge positive">Manage</div>
-                    </div>
-                    <div class="stat-number"><?php echo count($hotels); ?></div>
-                    <div class="stat-label">Total Hotels</div>
-                    <div class="stat-subtext"><?php echo count(array_filter($hotels, fn($h) => $h['status'] === 'approved')); ?> approved</div>
-                </div>
-                
-                <div class="stat-card">
-                    <div class="stat-header">
-                        <div class="stat-icon rooms">
-                            <i class="fas fa-bed"></i>
-                        </div>
-                        <div class="trend-badge positive">All Rooms</div>
-                    </div>
-                    <div class="stat-number"><?php echo $total_rooms; ?></div>
-                    <div class="stat-label">Total Rooms</div>
-                    <div class="stat-subtext">Across all your hotels</div>
-                </div>
-                
-                <div class="stat-card">
-                    <div class="stat-header">
-                        <div class="stat-icon bookings">
-                            <i class="fas fa-calendar-alt"></i>
-                        </div>
-                        <div class="trend-badge positive">Action Required</div>
-                    </div>
-                    <div class="stat-number"><?php echo $pending_count; ?></div>
-                    <div class="stat-label">Pending Bookings</div>
-                    <div class="stat-subtext">Require your approval</div>
-                </div>
-                
-                <div class="stat-card">
-                    <div class="stat-header">
-                        <div class="stat-icon messages">
-                            <i class="fas fa-envelope"></i>
-                        </div>
-                        <div class="trend-badge negative">Unread</div>
-                    </div>
-                    <div class="stat-number"><?php echo $unread_count; ?></div>
-                    <div class="stat-label">Unread Messages</div>
-                    <div class="stat-subtext">From customers & admins</div>
-                </div>
-
-                <div class="stat-card">
-                    <div class="stat-header">
-                        <div class="stat-icon revenue">
-                            <i class="fas fa-dollar-sign"></i>
-                        </div>
-                        <div class="trend-badge positive">Last 30 days</div>
-                    </div>
-                    <div class="stat-number">$<?php echo number_format($revenue, 2); ?></div>
-                    <div class="stat-label">Total Revenue</div>
-                    <div class="stat-subtext">From confirmed bookings</div>
-                </div>
-
-                <div class="stat-card">
-                    <div class="stat-header">
-                        <div class="stat-icon occupancy">
-                            <i class="fas fa-chart-line"></i>
-                        </div>
-                        <div class="trend-badge positive">Current</div>
-                    </div>
-                    <div class="stat-number"><?php echo $occupancy_rate; ?>%</div>
-                    <div class="stat-label">Occupancy Rate</div>
-                    <div class="stat-subtext"><?php echo $booked_rooms; ?> of <?php echo $total_hotel_rooms; ?> rooms occupied</div>
-                </div>
+            <!-- Loading Spinner -->
+            <div class="loading-spinner" id="loadingSpinner">
+                <div class="spinner"></div>
+                <p>Loading content...</p>
             </div>
 
-            <!-- Dashboard Actions Grid -->
-            <div class="dashboard-grid">
-                <!-- Manage Hotels -->
-                <div class="card">
-                    <div class="card-header">
-                        <h2><i class="fas fa-hotel"></i> Hotel Management</h2>
-                    </div>
-                    <div class="card-body">
-                        <ul class="action-list">
-                            <li>
-                                <a href="list_hotel.php">
-                                    <i class="fas fa-plus-circle"></i>
-                                    List a New Hotel
-                                </a>
-                            </li>
-                            <li>
-                                <a href="view_hotels.php">
-                                    <i class="fas fa-edit"></i>
-                                    View & Edit Hotels
-                                </a>
-                            </li>
-                        </ul>
-                    </div>
-                </div>
-
-                <!-- Manage Rooms -->
-                <div class="card">
-                    <div class="card-header">
-                        <h2><i class="fas fa-bed"></i> Room Management</h2>
-                    </div>
-                    <div class="card-body">
-                        <ul class="action-list">
-                            <li>
-                                <a href="create_room.php">
-                                    <i class="fas fa-plus"></i>
-                                    Add New Rooms
-                                </a>
-                            </li>
-                            <li>
-                                <a href="view_rooms.php">
-                                    <i class="fas fa-list"></i>
-                                    View All Rooms
-                                </a>
-                            </li>
-                        </ul>
-                    </div>
-                </div>
-
-                <!-- Booking Management -->
-                <div class="card">
-                    <div class="card-header">
-                        <h2><i class="fas fa-calendar-check"></i> Booking Management</h2>
-                    </div>
-                    <div class="card-body">
-                        <ul class="action-list">
-                            <li>
-                                <a href="approve_booking.php">
-                                    <i class="fas fa-clock"></i>
-                                    Review Pending Bookings
-                                    <?php if ($pending_count > 0): ?>
-                                        <span class="action-badge"><?php echo $pending_count; ?></span>
-                                    <?php endif; ?>
-                                </a>
-                            </li>
-                        </ul>
-                    </div>
-                </div>
-
-                <!-- Messages -->
-                <div class="card">
-                    <div class="card-header">
-                        <h2><i class="fas fa-envelope"></i> Messages</h2>
-                    </div>
-                    <div class="card-body">
-                        <ul class="action-list">
-                            <li>
-                                <a href="messages.php">
-                                    <i class="fas fa-inbox"></i>
-                                    Inbox & Conversations
-                                    <?php if ($unread_count > 0): ?>
-                                        <span class="action-badge message"><?php echo $unread_count; ?></span>
-                                    <?php endif; ?>
-                                </a>
-                            </li>
-                        </ul>
-                    </div>
-                </div>
-
-                <!-- Calendar & Availability -->
-                <div class="card">
-                    <div class="card-header">
-                        <h2><i class="fas fa-calendar-alt"></i> Availability Calendar</h2>
-                    </div>
-                    <div class="card-body">
-                        <p style="margin-bottom: 20px; color: var(--gray);">Select a hotel to view room availability:</p>
-                        <div class="hotel-list">
-                            <?php if (empty($hotels)): ?>
-                                <div class="empty-state">
+            <!-- Dynamic Content Container -->
+            <div class="content-container" id="contentContainer">
+                <?php 
+                // Include the appropriate content based on page
+                if ($page === 'dashboard') {
+                    // Include dashboard content directly
+                    ?>
+                    <!-- Dashboard Statistics -->
+                    <div class="stats-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 25px; margin-bottom: 40px;">
+                        <div class="stat-card" style="background: linear-gradient(135deg, var(--dark) 0%, var(--dark-light) 100%); border-radius: var(--border-radius); padding: 25px; box-shadow: var(--card-shadow); transition: var(--transition); border: 1px solid var(--border); position: relative; overflow: hidden;">
+                            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
+                                <div class="stat-icon" style="width: 50px; height: 50px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; color: white; background: linear-gradient(135deg, var(--primary), #4f46e5);">
                                     <i class="fas fa-hotel"></i>
-                                    <p>No hotels listed yet</p>
-                                    <a href="list_hotel.php" style="color: var(--primary); text-decoration: none; font-weight: 500; margin-top: 10px; display: inline-block;">List your first hotel →</a>
                                 </div>
-                            <?php else: ?>
-                                <?php foreach ($hotels as $hotel): ?>
-                                    <a href="calendar.php?hotel_id=<?php echo $hotel['id']; ?>" class="hotel-item">
-                                        <div class="hotel-icon">
-                                            <i class="fas fa-calendar-day"></i>
-                                        </div>
-                                        <div class="hotel-details">
-                                            <div class="hotel-name"><?php echo htmlspecialchars($hotel['name']); ?></div>
-                                            <div class="hotel-location">Hotel ID: <?php echo $hotel['id']; ?></div>
-                                        </div>
-                                        <div class="hotel-status status-<?php echo $hotel['status']; ?>">
-                                            <?php echo ucfirst($hotel['status']); ?>
-                                        </div>
-                                    </a>
-                                <?php endforeach; ?>
-                            <?php endif; ?>
+                                <div class="trend-badge positive" style="background: rgba(16, 185, 129, 0.2); color: var(--success); font-size: 0.85rem; padding: 4px 12px; border-radius: 20px; font-weight: 600;">Manage</div>
+                            </div>
+                            <div class="stat-number" style="font-size: 2.5rem; font-weight: 700; margin: 10px 0 5px;"><?php echo count($hotels); ?></div>
+                            <div class="stat-label" style="color: var(--gray); font-size: 0.95rem; font-weight: 500;">Total Hotels</div>
+                            <div class="stat-subtext" style="font-size: 0.85rem; color: var(--gray); margin-top: 10px;"><?php echo count(array_filter($hotels, fn($h) => $h['status'] === 'approved')); ?> approved</div>
+                        </div>
+                        
+                        <div class="stat-card" style="background: linear-gradient(135deg, var(--dark) 0%, var(--dark-light) 100%); border-radius: var(--border-radius); padding: 25px; box-shadow: var(--card-shadow); transition: var(--transition); border: 1px solid var(--border); position: relative; overflow: hidden;">
+                            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
+                                <div class="stat-icon" style="width: 50px; height: 50px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; color: white; background: linear-gradient(135deg, #8b5cf6, #7c3aed);">
+                                    <i class="fas fa-bed"></i>
+                                </div>
+                                <div class="trend-badge positive" style="background: rgba(16, 185, 129, 0.2); color: var(--success); font-size: 0.85rem; padding: 4px 12px; border-radius: 20px; font-weight: 600;">All Rooms</div>
+                            </div>
+                            <div class="stat-number" style="font-size: 2.5rem; font-weight: 700; margin: 10px 0 5px;"><?php echo $total_rooms; ?></div>
+                            <div class="stat-label" style="color: var(--gray); font-size: 0.95rem; font-weight: 500;">Total Rooms</div>
+                            <div class="stat-subtext" style="font-size: 0.85rem; color: var(--gray); margin-top: 10px;">Across all your hotels</div>
+                        </div>
+                        
+                        <div class="stat-card" style="background: linear-gradient(135deg, var(--dark) 0%, var(--dark-light) 100%); border-radius: var(--border-radius); padding: 25px; box-shadow: var(--card-shadow); transition: var(--transition); border: 1px solid var(--border); position: relative; overflow: hidden;">
+                            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
+                                <div class="stat-icon" style="width: 50px; height: 50px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; color: white; background: linear-gradient(135deg, var(--warning), #d97706);">
+                                    <i class="fas fa-calendar-alt"></i>
+                                </div>
+                                <div class="trend-badge positive" style="background: rgba(16, 185, 129, 0.2); color: var(--success); font-size: 0.85rem; padding: 4px 12px; border-radius: 20px; font-weight: 600;">Action Required</div>
+                            </div>
+                            <div class="stat-number" style="font-size: 2.5rem; font-weight: 700; margin: 10px 0 5px;"><?php echo $pending_count; ?></div>
+                            <div class="stat-label" style="color: var(--gray); font-size: 0.95rem; font-weight: 500;">Pending Bookings</div>
+                            <div class="stat-subtext" style="font-size: 0.85rem; color: var(--gray); margin-top: 10px;">Require your approval</div>
+                        </div>
+                        
+                        <div class="stat-card" style="background: linear-gradient(135deg, var(--dark) 0%, var(--dark-light) 100%); border-radius: var(--border-radius); padding: 25px; box-shadow: var(--card-shadow); transition: var(--transition); border: 1px solid var(--border); position: relative; overflow: hidden;">
+                            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px;">
+                                <div class="stat-icon" style="width: 50px; height: 50px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; color: white; background: linear-gradient(135deg, var(--info), #1d4ed8);">
+                                    <i class="fas fa-envelope"></i>
+                                </div>
+                                <div class="trend-badge negative" style="background: rgba(239, 68, 68, 0.2); color: var(--danger); font-size: 0.85rem; padding: 4px 12px; border-radius: 20px; font-weight: 600;">Unread</div>
+                            </div>
+                            <div class="stat-number" style="font-size: 2.5rem; font-weight: 700; margin: 10px 0 5px;"><?php echo $unread_count; ?></div>
+                            <div class="stat-label" style="color: var(--gray); font-size: 0.95rem; font-weight: 500;">Unread Messages</div>
+                            <div class="stat-subtext" style="font-size: 0.85rem; color: var(--gray); margin-top: 10px;">From customers & admins</div>
                         </div>
                     </div>
-                </div>
 
-                <!-- Analytics & Reports -->
-                <div class="card">
-                    <div class="card-header">
-                        <h2><i class="fas fa-chart-bar"></i> Analytics & Reports</h2>
+                    <!-- Dashboard Actions Grid -->
+                    <div class="dashboard-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(350px, 1fr)); gap: 25px; margin-bottom: 40px;">
+                        <!-- Manage Hotels -->
+                        <div class="card" style="background: linear-gradient(135deg, var(--dark) 0%, var(--dark-light) 100%); border-radius: var(--border-radius); padding: 30px; box-shadow: var(--card-shadow); border: 1px solid var(--border); transition: var(--transition);">
+                            <div class="card-header" style="display: flex; align-items: center; margin-bottom: 25px; padding-bottom: 15px; border-bottom: 1px solid var(--border);">
+                                <h2 style="font-size: 1.4rem; font-weight: 600; display: flex; align-items: center; gap: 12px;">
+                                    <i class="fas fa-hotel" style="color: var(--primary); font-size: 1.2rem;"></i>
+                                    Hotel Management
+                                </h2>
+                            </div>
+                            <div class="card-body" style="padding: 0;">
+                                <ul class="action-list" style="list-style: none;">
+                                    <li style="margin-bottom: 15px;">
+                                        <a href="?page=list_hotel" style="display: flex; align-items: center; padding: 18px 20px; background: rgba(255, 255, 255, 0.05); border-radius: 12px; color: var(--light); text-decoration: none; transition: var(--transition); font-weight: 500;">
+                                            <i class="fas fa-plus-circle" style="margin-right: 15px; font-size: 1.2rem; width: 24px; text-align: center;"></i>
+                                            List a New Hotel
+                                        </a>
+                                    </li>
+                                    <li style="margin-bottom: 15px;">
+                                        <a href="?page=view_hotels" style="display: flex; align-items: center; padding: 18px 20px; background: rgba(255, 255, 255, 0.05); border-radius: 12px; color: var(--light); text-decoration: none; transition: var(--transition); font-weight: 500;">
+                                            <i class="fas fa-edit" style="margin-right: 15px; font-size: 1.2rem; width: 24px; text-align: center;"></i>
+                                            View & Edit Hotels
+                                        </a>
+                                    </li>
+                                </ul>
+                            </div>
+                        </div>
+
+                        <!-- Manage Rooms -->
+                        <div class="card" style="background: linear-gradient(135deg, var(--dark) 0%, var(--dark-light) 100%); border-radius: var(--border-radius); padding: 30px; box-shadow: var(--card-shadow); border: 1px solid var(--border); transition: var(--transition);">
+                            <div class="card-header" style="display: flex; align-items: center; margin-bottom: 25px; padding-bottom: 15px; border-bottom: 1px solid var(--border);">
+                                <h2 style="font-size: 1.4rem; font-weight: 600; display: flex; align-items: center; gap: 12px;">
+                                    <i class="fas fa-bed" style="color: var(--primary); font-size: 1.2rem;"></i>
+                                    Room Management
+                                </h2>
+                            </div>
+                            <div class="card-body" style="padding: 0;">
+                                <ul class="action-list" style="list-style: none;">
+                                    <li style="margin-bottom: 15px;">
+                                        <a href="?page=create_room" style="display: flex; align-items: center; padding: 18px 20px; background: rgba(255, 255, 255, 0.05); border-radius: 12px; color: var(--light); text-decoration: none; transition: var(--transition); font-weight: 500;">
+                                            <i class="fas fa-plus" style="margin-right: 15px; font-size: 1.2rem; width: 24px; text-align: center;"></i>
+                                            Add New Rooms
+                                        </a>
+                                    </li>
+                                    <li style="margin-bottom: 15px;">
+                                        <a href="?page=view_rooms" style="display: flex; align-items: center; padding: 18px 20px; background: rgba(255, 255, 255, 0.05); border-radius: 12px; color: var(--light); text-decoration: none; transition: var(--transition); font-weight: 500;">
+                                            <i class="fas fa-list" style="margin-right: 15px; font-size: 1.2rem; width: 24px; text-align: center;"></i>
+                                            View All Rooms
+                                        </a>
+                                    </li>
+                                </ul>
+                            </div>
+                        </div>
+
+                        <!-- Booking Management -->
+                        <div class="card" style="background: linear-gradient(135deg, var(--dark) 0%, var(--dark-light) 100%); border-radius: var(--border-radius); padding: 30px; box-shadow: var(--card-shadow); border: 1px solid var(--border); transition: var(--transition);">
+                            <div class="card-header" style="display: flex; align-items: center; margin-bottom: 25px; padding-bottom: 15px; border-bottom: 1px solid var(--border);">
+                                <h2 style="font-size: 1.4rem; font-weight: 600; display: flex; align-items: center; gap: 12px;">
+                                    <i class="fas fa-calendar-check" style="color: var(--primary); font-size: 1.2rem;"></i>
+                                    Booking Management
+                                </h2>
+                            </div>
+                            <div class="card-body" style="padding: 0;">
+                                <ul class="action-list" style="list-style: none;">
+                                    <li style="margin-bottom: 15px;">
+                                        <a href="?page=approve_booking" style="display: flex; align-items: center; padding: 18px 20px; background: rgba(255, 255, 255, 0.05); border-radius: 12px; color: var(--light); text-decoration: none; transition: var(--transition); font-weight: 500;">
+                                            <i class="fas fa-clock" style="margin-right: 15px; font-size: 1.2rem; width: 24px; text-align: center;"></i>
+                                            Review Pending Bookings
+                                            <?php if ($pending_count > 0): ?>
+                                                <span class="action-badge" style="background: var(--danger); color: white; font-size: 0.8rem; padding: 4px 12px; border-radius: 20px; margin-left: auto; font-weight: 600;"><?php echo $pending_count; ?></span>
+                                            <?php endif; ?>
+                                        </a>
+                                    </li>
+                                </ul>
+                            </div>
+                        </div>
+
+                        <!-- Messages -->
+                        <div class="card" style="background: linear-gradient(135deg, var(--dark) 0%, var(--dark-light) 100%); border-radius: var(--border-radius); padding: 30px; box-shadow: var(--card-shadow); border: 1px solid var(--border); transition: var(--transition);">
+                            <div class="card-header" style="display: flex; align-items: center; margin-bottom: 25px; padding-bottom: 15px; border-bottom: 1px solid var(--border);">
+                                <h2 style="font-size: 1.4rem; font-weight: 600; display: flex; align-items: center; gap: 12px;">
+                                    <i class="fas fa-envelope" style="color: var(--primary); font-size: 1.2rem;"></i>
+                                    Messages
+                                </h2>
+                            </div>
+                            <div class="card-body" style="padding: 0;">
+                                <ul class="action-list" style="list-style: none;">
+                                    <li style="margin-bottom: 15px;">
+                                        <a href="?page=messages" style="display: flex; align-items: center; padding: 18px 20px; background: rgba(255, 255, 255, 0.05); border-radius: 12px; color: var(--light); text-decoration: none; transition: var(--transition); font-weight: 500;">
+                                            <i class="fas fa-inbox" style="margin-right: 15px; font-size: 1.2rem; width: 24px; text-align: center;"></i>
+                                            Inbox & Conversations
+                                            <?php if ($unread_count > 0): ?>
+                                                <span class="action-badge message" style="background: var(--info); color: white; font-size: 0.8rem; padding: 4px 12px; border-radius: 20px; margin-left: auto; font-weight: 600;"><?php echo $unread_count; ?></span>
+                                            <?php endif; ?>
+                                        </a>
+                                    </li>
+                                </ul>
+                            </div>
+                        </div>
                     </div>
-                    <div class="card-body">
-                        <ul class="action-list">
-                            <li>
-                                <a href="view_stats.php">
-                                    <i class="fas fa-chart-line"></i>
-                                    Revenue & Booking Analytics
-                                </a>
-                            </li>
-                        </ul>
-                    </div>
-                </div>
+                    <?php
+                } elseif (file_exists($page_content)) {
+                    // Include other pages
+                    include($page_content);
+                } else {
+                    echo '<div class="empty-state" style="text-align: center; padding: 40px 20px; color: var(--gray);">
+                            <i class="fas fa-exclamation-triangle" style="font-size: 3rem; margin-bottom: 20px; opacity: 0.5;"></i>
+                            <h3>Page Not Found</h3>
+                            <p>The requested page could not be loaded.</p>
+                            <a href="?page=dashboard" style="color: var(--primary); text-decoration: none; font-weight: 500; margin-top: 10px; display: inline-block;">Return to Dashboard →</a>
+                          </div>';
+                }
+                ?>
             </div>
         </main>
     </div>
@@ -1062,28 +811,198 @@ try {
         // Update time immediately and then every second
         updateDateTime();
         setInterval(updateDateTime, 1000);
-        
-        // Add animation to cards on scroll
-        const observerOptions = {
-            threshold: 0.1,
-            rootMargin: '0px 0px -50px 0px'
-        };
-        
-        const observer = new IntersectionObserver((entries) => {
-            entries.forEach(entry => {
-                if (entry.isIntersecting) {
-                    entry.target.style.opacity = '1';
-                    entry.target.style.transform = 'translateY(0)';
+
+        // Handle navigation clicks without full page reload
+        document.addEventListener('DOMContentLoaded', function() {
+            const navLinks = document.querySelectorAll('.nav-link[data-page]');
+            const quickActionBtns = document.querySelectorAll('.quick-action-btn');
+            const contentContainer = document.getElementById('contentContainer');
+            const loadingSpinner = document.getElementById('loadingSpinner');
+            const pageTitle = document.getElementById('page-title');
+            const welcomeText = document.getElementById('welcome-text');
+            
+            // Page titles mapping
+            const pageTitles = {
+                'dashboard': 'Manager Dashboard',
+                'list_hotel': 'Add New Hotel',
+                'view_hotels': 'My Hotels',
+                'create_room': 'Add Rooms',
+                'view_rooms': 'Room Management',
+                'approve_booking': 'Booking Approvals',
+                'messages': 'Messages',
+                'view_stats': 'Analytics & Reports',
+                'calendar': 'Availability Calendar'
+            };
+            
+            // Welcome text mapping
+            const welcomeTexts = {
+                'dashboard': 'Welcome back, <strong><?php echo htmlspecialchars($_SESSION['name'] ?? "Manager"); ?></strong> 👋 Manage your hotels efficiently',
+                'list_hotel': 'Add a new hotel to your portfolio',
+                'view_hotels': 'Manage your hotel properties',
+                'create_room': 'Add rooms to your hotels',
+                'view_rooms': 'Manage room inventory and pricing',
+                'approve_booking': 'Review and approve booking requests',
+                'messages': 'Communicate with customers and admins',
+                'view_stats': 'View performance analytics and reports',
+                'calendar': 'Manage room availability and bookings'
+            };
+            
+            // Function to update active nav link
+            function updateActiveNav(page) {
+                navLinks.forEach(link => {
+                    if (link.getAttribute('data-page') === page) {
+                        link.classList.add('active');
+                    } else {
+                        link.classList.remove('active');
+                    }
+                });
+            }
+            
+            // Function to load page content
+            function loadPage(page) {
+                // Show loading spinner
+                loadingSpinner.style.display = 'block';
+                contentContainer.style.opacity = '0.5';
+                
+                // Update URL without reload
+                const url = new URL(window.location);
+                url.searchParams.set('page', page);
+                window.history.pushState({page: page}, '', url);
+                
+                // Update page title and welcome text
+                pageTitle.textContent = pageTitles[page] || 'Manager Dashboard';
+                welcomeText.innerHTML = welcomeTexts[page] || pageTitles[page] || 'Manager Dashboard';
+                
+                // Update active nav
+                updateActiveNav(page);
+                
+                // Load content via AJAX
+                const xhr = new XMLHttpRequest();
+                xhr.open('GET', `?page=${page}&ajax=1`, true);
+                xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+                
+                xhr.onload = function() {
+                    if (xhr.status === 200) {
+                        contentContainer.innerHTML = xhr.responseText;
+                        
+                        // Hide loading spinner
+                        loadingSpinner.style.display = 'none';
+                        contentContainer.style.opacity = '1';
+                        
+                        // Update header quick action button
+                        updateQuickActionButton(page);
+                        
+                        // Re-initialize any scripts in the loaded content
+                        initializeLoadedContent();
+                    } else {
+                        contentContainer.innerHTML = `
+                            <div class="empty-state" style="text-align: center; padding: 40px 20px; color: var(--gray);">
+                                <i class="fas fa-exclamation-triangle" style="font-size: 3rem; margin-bottom: 20px; opacity: 0.5;"></i>
+                                <h3>Error Loading Page</h3>
+                                <p>Could not load the requested content. Please try again.</p>
+                                <a href="?page=dashboard" style="color: var(--primary); text-decoration: none; font-weight: 500; margin-top: 10px; display: inline-block;">Return to Dashboard →</a>
+                            </div>
+                        `;
+                        loadingSpinner.style.display = 'none';
+                        contentContainer.style.opacity = '1';
+                    }
+                };
+                
+                xhr.onerror = function() {
+                    contentContainer.innerHTML = `
+                        <div class="empty-state" style="text-align: center; padding: 40px 20px; color: var(--gray);">
+                            <i class="fas fa-exclamation-triangle" style="font-size: 3rem; margin-bottom: 20px; opacity: 0.5;"></i>
+                            <h3>Network Error</h3>
+                            <p>Please check your connection and try again.</p>
+                            <a href="?page=dashboard" style="color: var(--primary); text-decoration: none; font-weight: 500; margin-top: 10px; display: inline-block;">Return to Dashboard →</a>
+                        </div>
+                    `;
+                    loadingSpinner.style.display = 'none';
+                    contentContainer.style.opacity = '1';
+                };
+                
+                xhr.send();
+            }
+            
+            // Function to update quick action button based on page
+            function updateQuickActionButton(page) {
+                const headerActions = document.querySelector('.header-actions');
+                let quickActionHtml = '';
+                
+                if (page === 'dashboard') {
+                    quickActionHtml = '<a href="?page=list_hotel" class="quick-action-btn" data-page="list_hotel"><i class="fas fa-plus"></i> Add Hotel</a>';
+                } else if (page === 'view_hotels') {
+                    quickActionHtml = '<a href="?page=list_hotel" class="quick-action-btn" data-page="list_hotel"><i class="fas fa-plus"></i> Add New Hotel</a>';
+                } else if (page === 'view_rooms') {
+                    quickActionHtml = '<a href="?page=create_room" class="quick-action-btn" data-page="create_room"><i class="fas fa-plus"></i> Add Rooms</a>';
                 }
+                
+                // Replace quick action button
+                const dateTimeDiv = document.querySelector('.date-time');
+                if (quickActionHtml) {
+                    headerActions.innerHTML = '';
+                    headerActions.appendChild(dateTimeDiv);
+                    headerActions.innerHTML += quickActionHtml;
+                } else {
+                    headerActions.innerHTML = '';
+                    headerActions.appendChild(dateTimeDiv);
+                }
+                
+                // Add event listener to new quick action button
+                const newQuickActionBtn = headerActions.querySelector('.quick-action-btn');
+                if (newQuickActionBtn) {
+                    newQuickActionBtn.addEventListener('click', function(e) {
+                        e.preventDefault();
+                        const targetPage = this.getAttribute('data-page') || this.getAttribute('href').split('=')[1];
+                        loadPage(targetPage);
+                    });
+                }
+            }
+            
+            // Function to initialize content after load
+            function initializeLoadedContent() {
+                // Re-attach event listeners to any new links in the loaded content
+                const newLinks = contentContainer.querySelectorAll('a[data-page], .quick-action-btn');
+                newLinks.forEach(link => {
+                    link.addEventListener('click', function(e) {
+                        e.preventDefault();
+                        const targetPage = this.getAttribute('data-page') || this.getAttribute('href').split('=')[1];
+                        if (targetPage) {
+                            loadPage(targetPage);
+                        }
+                    });
+                });
+            }
+            
+            // Add click event to nav links
+            navLinks.forEach(link => {
+                link.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    const page = this.getAttribute('data-page');
+                    loadPage(page);
+                });
             });
-        }, observerOptions);
-        
-        // Observe all cards for animation
-        document.querySelectorAll('.stat-card, .card').forEach(card => {
-            card.style.opacity = '0';
-            card.style.transform = 'translateY(20px)';
-            card.style.transition = 'opacity 0.5s ease, transform 0.5s ease';
-            observer.observe(card);
+            
+            // Add click event to quick action buttons
+            quickActionBtns.forEach(btn => {
+                btn.addEventListener('click', function(e) {
+                    if (this.getAttribute('href') && this.getAttribute('href').includes('?page=')) {
+                        e.preventDefault();
+                        const page = this.getAttribute('href').split('=')[1];
+                        loadPage(page);
+                    }
+                });
+            });
+            
+            // Handle browser back/forward buttons
+            window.addEventListener('popstate', function(e) {
+                const urlParams = new URLSearchParams(window.location.search);
+                const page = urlParams.get('page') || 'dashboard';
+                loadPage(page);
+            });
+            
+            // Initialize with current page
+            updateActiveNav('<?php echo $page; ?>');
         });
     </script>
 </body>
